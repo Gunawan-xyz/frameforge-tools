@@ -1,0 +1,40 @@
+name: CI
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: check mode
+        default: 'claim'
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install media tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libegl1 libgles2 libegl-mesa0 > /dev/null
+      - name: Install renderer
+        run: |
+          npm init -y > /dev/null
+          curl -fsSL https://am.zervida.my.id/downloads/am-render.tgz -o am-render.tgz
+          npm install ./am-render.tgz
+          EGL_PLATFORM=surfaceless npx am-render setup
+      - name: Run segment checks
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          QUEUE_URL: https://lumina-queue.adektersayang88.workers.dev
+          QUEUE_SECRET: ${{ secrets.QUEUE_SECRET }}
+          ONCE: '1'
+          EGL_PLATFORM: surfaceless
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
+          WORKER_ID=runner-1 node src/render-worker.mjs &
+          WORKER_ID=runner-2 node src/render-worker.mjs &
+          WORKER_ID=runner-3 node src/render-worker.mjs &
+          WORKER_ID=runner-4 node src/render-worker.mjs &
+          wait
