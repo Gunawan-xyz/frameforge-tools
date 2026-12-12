@@ -36,5 +36,4 @@ jobs:
           WORKER_ID=runner-1 node src/render-worker.mjs &
           WORKER_ID=runner-2 node src/render-worker.mjs &
           WORKER_ID=runner-3 node src/render-worker.mjs &
-          WORKER_ID=runner-4 node src/render-worker.mjs &
           wait
