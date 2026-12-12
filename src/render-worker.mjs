@@ -20,7 +20,7 @@ const QUEUE = QUEUE_URL.replace(/\/$/, '');
 const TMP = path.resolve('data', 'worker-tmp');
 fs.mkdirSync(TMP, { recursive: true });
 
-const TIMEOUT_MS = { '360': 15 * 60_000, '480': 15 * 60_000, '720': 40 * 60_000, '1080': 90 * 60_000, '720-60': 80 * 60_000, '1080-60': 180 * 60_000, '720-120': 240 * 60_000, 'orig': 90 * 60_000 };
+const TIMEOUT_MS = { '360': 15 * 60_000, '480': 15 * 60_000, '720': 40 * 60_000, '1080': 90 * 60_000, '720-60': 80 * 60_000, '1080-60': 180 * 60_000, '720-120': 240 * 60_000, '1080-120': 360 * 60_000, 'orig': 90 * 60_000 };
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function queue(method, pathname, body) {
