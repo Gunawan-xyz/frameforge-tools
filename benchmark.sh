@@ -15,4 +15,5 @@ t = Date.now();
 const r = await AM.renderVideo({ outputFile: '/tmp/bench.mp4', overwrite: true, resolution: 720, durationMs: 3000 });
 console.log('RENDER_3DETIK_MS', Date.now() - t, 'frame', r.frameCount, 'core', r.report?.cpu?.corePercent);
 JS
+EGL_PLATFORM=surfaceless npx am-render setup || true
 EGL_PLATFORM=surfaceless node bench.mjs
