@@ -1,0 +1,22 @@
+name: Bench
+on:
+  workflow_dispatch:
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: ghcr.io/gunawan-xyz/frameforge-tools:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Benchmark render
+        env:
+          EGL_PLATFORM: surfaceless
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
+          ln -sfn /app/node_modules node_modules
+          mkdir -p ~/bench && cp -r node_modules ~/bench/ 2>/dev/null || true
+          bash benchmark.sh
