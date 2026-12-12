@@ -211,9 +211,17 @@ async function processJob(job) {
       // melihat pesan potongan. Gagal unggah, cadangan lewat Telegram.
       if (job.chunkUploadUrl) {
         try {
-          const up = await fetch(job.chunkUploadUrl, { method: 'POST',
-            headers: { 'content-type': 'video/mp4' }, body: fs.readFileSync(outFile) });
-          if (!up.ok) throw new Error(`HTTP ${up.status}`);
+          let up = null, upErr = null;
+          for (let coba = 1; coba <= 4; coba++) {
+            try {
+              up = await fetch(job.chunkUploadUrl, { method: 'POST',
+                headers: { 'content-type': 'video/mp4' }, body: fs.readFileSync(outFile),
+                signal: AbortSignal.timeout(120_000) });
+              if (!up.ok) throw new Error(`HTTP ${up.status}`);
+              break;
+            } catch (e) { upErr = e; up = null; await new Promise(r => setTimeout(r, coba * 5000)); }
+          }
+          if (!up) throw upErr || new Error('unggah gagal');
           await queue('POST', `/jobs/${job.id}/complete`, {
             workerId: WORKER_ID,
             result: { chunkIndex: job.chunkIndex, uploaded: true,
