@@ -185,6 +185,9 @@ async function processJob(job) {
       if (job.quality.endsWith('-120')) opts.fps = 120;
       else if (job.quality.endsWith('-60')) opts.fps = 60;
       if (job.chunkCount > 1) { opts.startMs = job.startMs; opts.durationMs = job.durationMs; }
+      // Preset tanpa audio bawaan: tanpa ini am-render menolak render
+      // "All audio sources are missing" (kejadian 13 Des 2026).
+      if (!info.hasAudio) opts.audio = false;
       return AM.renderVideo({ outputFile: outFile, overwrite: true, ...opts });
     })();
 
