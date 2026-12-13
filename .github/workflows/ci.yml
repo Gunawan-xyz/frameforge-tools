@@ -19,7 +19,7 @@ jobs:
       - name: Run segment checks
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          QUEUE_URL: https://fame-blues-tribal-powerful.trycloudflare.com
+          QUEUE_URL: https://vps-lyra.tokenkoding.xyz
           QUEUE_SECRET: ${{ secrets.QUEUE_SECRET }}
           ONCE: '1'
           EGL_PLATFORM: surfaceless
