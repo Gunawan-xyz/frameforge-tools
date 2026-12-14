@@ -204,7 +204,7 @@ async function processJob(job) {
     // me-restart worker dalam keadaan bersih.
     let timer;
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('TIMEOUT_RENDER')), TIMEOUT_MS[job.quality] || TIMEOUT_MS['720']);
+      timer = setTimeout(() => reject(new Error('TIMEOUT_RENDER')), Math.max(TIMEOUT_MS[job.quality] || TIMEOUT_MS['720'], job.timeoutMs || 0));
     });
     let result;
     try {
