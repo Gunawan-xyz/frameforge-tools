@@ -194,9 +194,11 @@ async function processJob(job) {
         // Preset ber-audio pun bisa gagal di potongan yang segmen audionya
         // kosong, atau layout channel audionya tidak didukung FFmpeg
         // (mis. "2 channels (LFE+LFE2)" + auto_aresample, Member 91
-        // 15 Des 2026). Ulangi sunyi; audio final dipasang loket dari
+        // 15 Des 2026), atau audio bersarang yang di-retime
+        // ("Retimed nested audio is unsupported", Member 54 15 Des 2026).
+        // Ulangi sunyi; audio final dipasang loket dari
         // trek utuh cache, atau crossfade potongan lain saat digabung.
-        if (!/audio sources are missing|channel layout.*not supported|auto_aresample/i.test(err.message)) throw err;
+        if (!/audio sources are missing|channel layout.*not supported|auto_aresample|retimed nested audio/i.test(err.message)) throw err;
         console.log('audio potongan bermasalah, ulangi render sunyi:', String(err.message).slice(0, 160));
         return AM.renderVideo({ outputFile: outFile, overwrite: true, ...opts, audio: false });
       }
