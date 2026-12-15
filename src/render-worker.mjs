@@ -192,9 +192,12 @@ async function processJob(job) {
         return await AM.renderVideo({ outputFile: outFile, overwrite: true, ...opts });
       } catch (err) {
         // Preset ber-audio pun bisa gagal di potongan yang segmen audionya
-        // kosong. Ulangi sunyi, audio potongan lain tetap utuh saat digabung.
-        if (!/audio sources are missing/i.test(err.message)) throw err;
-        console.log('audio segmen kosong, ulangi render sunyi');
+        // kosong, atau layout channel audionya tidak didukung FFmpeg
+        // (mis. "2 channels (LFE+LFE2)" + auto_aresample, Member 91
+        // 15 Des 2026). Ulangi sunyi; audio final dipasang loket dari
+        // trek utuh cache, atau crossfade potongan lain saat digabung.
+        if (!/audio sources are missing|channel layout.*not supported|auto_aresample/i.test(err.message)) throw err;
+        console.log('audio potongan bermasalah, ulangi render sunyi:', String(err.message).slice(0, 160));
         return AM.renderVideo({ outputFile: outFile, overwrite: true, ...opts, audio: false });
       }
     })();
