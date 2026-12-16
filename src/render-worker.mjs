@@ -69,9 +69,46 @@ async function processJob(job) {
   const started = Date.now();
   let cancelled = false;
 
+  // Kemajuan render buat estimasi berjalan (16 Des 2026, arahan
+  // Awan): am-render melaporkan frame selesai lewat onProgress,
+  // etaDetik dihitung dari kecepatan nyata potongan ini, campuran
+  // rata-rata sejak render mulai dan kecepatan 30 detik terakhir
+  // supaya segmen berat/ringan preset ikut terbaca. Dikirim lewat
+  // heartbeat, antrean memakainya menggantikan taksiran awal.
+  let kemajuan = null;
+  let renderMulaiAt = null;
+  let sampelFrame = [];
+  const onProgress = (p) => {
+    const frameSelesai = Number(p?.currentFrame) || 0;
+    const frameTotal = Number(p?.totalFrames) || job.frameCount || 0;
+    const persen = Number.isFinite(Number(p?.progressPct))
+      ? Math.min(100, Math.max(0, Number(p.progressPct)))
+      : (frameTotal ? frameSelesai / frameTotal * 100 : 0);
+    let etaDetik = null;
+    if (renderMulaiAt && frameSelesai >= 5 && frameTotal > frameSelesai) {
+      const sekarang = Date.now();
+      const jalanMs = sekarang - renderMulaiAt;
+      if (jalanMs >= 5000) {
+        if (!sampelFrame.length || sekarang - sampelFrame[sampelFrame.length - 1].t >= 5000) {
+          sampelFrame.push({ t: sekarang, frame: frameSelesai });
+          sampelFrame = sampelFrame.filter(s => sekarang - s.t <= 90_000);
+        }
+        const msPerFrameRata = jalanMs / frameSelesai;
+        const lama = sampelFrame.find(s => sekarang - s.t >= 20_000 && frameSelesai > s.frame);
+        const msPerFrameBaru = lama ? (sekarang - lama.t) / (frameSelesai - lama.frame) : null;
+        const msPerFrame = msPerFrameBaru
+          ? (msPerFrameRata + msPerFrameBaru) / 2 : msPerFrameRata;
+        etaDetik = Math.round((frameTotal - frameSelesai) * msPerFrame / 1000);
+      }
+    }
+    kemajuan = { persen: Math.round(persen * 10) / 10, frameSelesai, frameTotal,
+      etaDetik, fase: 'render' };
+  };
+
   const heartbeat = setInterval(async () => {
     try {
-      const { job: fresh } = await queue('POST', `/jobs/${job.id}/heartbeat`, { workerId: WORKER_ID });
+      const { job: fresh } = await queue('POST', `/jobs/${job.id}/heartbeat`,
+        { workerId: WORKER_ID, ...(kemajuan ? { progress: kemajuan } : {}) });
       if (fresh.status === 'cancelled') {
         // Render native tidak bisa dihentikan dari dalam proses, jadi
         // worker keluar dan systemd me-restart dalam keadaan bersih.
@@ -80,7 +117,7 @@ async function processJob(job) {
         process.exit(0);
       }
     } catch (err) { console.error('heartbeat gagal:', err.message); }
-  }, 30_000);
+  }, 10_000);
 
   try {
     console.log(`job ${job.id} kualitas ${job.quality} mulai di ${WORKER_ID}`);
@@ -189,7 +226,8 @@ async function processJob(job) {
       // "All audio sources are missing" (kejadian 13 Des 2026).
       if (!info.hasAudio) opts.audio = false;
       try {
-        return await AM.renderVideo({ outputFile: outFile, overwrite: true, ...opts });
+        renderMulaiAt = Date.now(); sampelFrame = []; kemajuan = null;
+        return await AM.renderVideo({ outputFile: outFile, overwrite: true, ...opts, onProgress });
       } catch (err) {
         // Preset ber-audio pun bisa gagal di potongan yang segmen audionya
         // kosong, atau layout channel audionya tidak didukung FFmpeg
@@ -200,7 +238,8 @@ async function processJob(job) {
         // trek utuh cache, atau crossfade potongan lain saat digabung.
         if (!/audio sources are missing|channel layout.*not supported|auto_aresample|retimed nested audio/i.test(err.message)) throw err;
         console.log('audio potongan bermasalah, ulangi render sunyi:', String(err.message).slice(0, 160));
-        return AM.renderVideo({ outputFile: outFile, overwrite: true, ...opts, audio: false });
+        renderMulaiAt = Date.now(); sampelFrame = []; kemajuan = null;
+        return AM.renderVideo({ outputFile: outFile, overwrite: true, ...opts, audio: false, onProgress });
       }
     })();
 
@@ -222,6 +261,10 @@ async function processJob(job) {
     }
 
     const renderSeconds = Math.round((Date.now() - started) / 1000);
+    // Render selesai, tinggal unggah/kirim: estimasi jangan balik ke
+    // taksiran awal yang jauh lebih besar.
+    kemajuan = { persen: 100, frameSelesai: job.frameCount || 0,
+      frameTotal: job.frameCount || 0, etaDetik: 20, fase: 'kirim' };
     if (job.chunkCount > 1) {
       // Potongan diunggah langsung ke loket lewat tunnel, pengguna tidak
       // melihat pesan potongan. Gagal unggah, cadangan lewat Telegram.
