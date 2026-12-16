@@ -287,6 +287,15 @@ async function processJob(job) {
       console.error('render timeout, worker keluar untuk di-restart systemd');
       process.exit(1);
     }
+    if (/GLES error|GL_INVALID|1281 !== 0/i.test(err.message)) {
+      // Konteks grafis native sesudah error GLES (Member 32 16 Des
+      // 2026) tidak bisa dipercaya lagi di proses yang sama. Keluar
+      // supaya systemd me-restart worker bersih; potongannya sendiri
+      // diantrekan ulang antrean ke worker lain. Di runner sekali
+      // jalan proses memang berakhir sesudah job ini.
+      console.error('error GLES, worker keluar untuk di-restart bersih');
+      process.exit(1);
+    }
   } finally {
     clearInterval(heartbeat);
     fs.rmSync(dir, { recursive: true, force: true });
