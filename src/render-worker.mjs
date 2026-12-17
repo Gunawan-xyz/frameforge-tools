@@ -163,6 +163,7 @@ async function processJob(job) {
       // Jalur cepat: unduh arsip preset dari loket lewat tunnel,
       // verifikasi checksum, muat lokal. Gagal apa pun, fallback link.
       let loadedLocal = false;
+      let folderFont = null;
       if (job.presetArchive?.url) {
         try {
           const t0 = Date.now();
@@ -199,6 +200,7 @@ async function processJob(job) {
           // bawaan tanpa suara. Kalau begitu, buang cache, muat link.
           const badSlots = AM.getMediaSlots().filter(sl => /\.mp4$/i.test(sl.id) && sl.type === 'image');
           if (badSlots.length) throw new Error(`pemetaan media cache rusak (${badSlots.length} slot video terbaca image)`);
+          folderFont = path.join(dest, 'fonts');
           loadedLocal = true;
           console.log(`preset dari cache loket ${(buf.length/1048576).toFixed(1)} MB, unduh+muat ${((Date.now()-t0)/1000).toFixed(1)} detik`);
         } catch (err) {
@@ -215,6 +217,32 @@ async function processJob(job) {
         }
       }
       if (loadErr) throw loadErr;
+      // Font preset dari arsip loket folder fonts/: tanpa didaftarkan
+      // teks lirik jatuh ke font bawaan (kasus Awan 18 Des 2026,
+      // Heavitas hilang). Nama yang diminta getFonts, berkasnya
+      // nama font impor persis atau google-<keluarga>-<berat>.ttf.
+      try {
+        const berkasFont = folderFont && fs.existsSync(folderFont)
+          ? fs.readdirSync(folderFont) : [];
+        for (const f of AM.getFonts()) {
+          if (f.loaded) continue;
+          let namaBerkas = String(f.name).replace(/^imported\?name=/, '');
+          const mg = String(f.name).match(/^googlefonts\?name=([^&]+)(?:&weight=(\d+))?(?:&italic=(\d))?/);
+          if (mg) {
+            namaBerkas = `google-${decodeURIComponent(mg[1]).replace(/[^A-Za-z0-9]+/g, '')}-${mg[2] || 400}${mg[3] === '1' ? '-italic' : ''}.ttf`;
+          }
+          const cocok = berkasFont.find(b => b === namaBerkas)
+            || berkasFont.find(b => b.toLowerCase() === namaBerkas.toLowerCase());
+          if (cocok) {
+            await AM.loadFont(f.name, path.join(folderFont, cocok));
+            console.log('font preset dimuat:', f.name);
+          } else {
+            console.log('font preset tidak ada di arsip:', f.name);
+          }
+        }
+      } catch (err) {
+        console.log('muat font preset gagal:', String(err.message).slice(0, 120));
+      }
       const info = AM.getState();
       for (const p of localPhotos) await AM.applyMedia(p.slotId, p.dest);
       // Hapus media slot (/amset n hapus): layer pemakai slot
