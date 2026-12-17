@@ -131,6 +131,11 @@ async function processJob(job) {
     try {
       const { job: fresh } = await queue('POST', `/jobs/${job.id}/heartbeat`,
         { workerId: WORKER_ID, ...(kemajuan ? { progress: kemajuan } : {}) });
+      // Host tunnel loket bisa ganti di tengah render (restart
+      // cloudflared): antrean menyegarkan URL job tiap heartbeat,
+      // pakai yang terbaru buat unggah hasil.
+      if (fresh.chunkUploadUrl) job.chunkUploadUrl = fresh.chunkUploadUrl;
+      if (fresh.presetArchive?.url && job.presetArchive) job.presetArchive.url = fresh.presetArchive.url;
       if (fresh.status === 'cancelled') {
         // Render native tidak bisa dihentikan dari dalam proses, jadi
         // worker keluar dan systemd me-restart dalam keadaan bersih.
@@ -144,7 +149,9 @@ async function processJob(job) {
   try {
     console.log(`job ${job.id} kualitas ${job.quality} mulai di ${WORKER_ID}`);
     const localPhotos = [];
+    const slotDihapus = [];
     for (const [i, photo] of (job.photos || []).entries()) {
+      if (photo.hapus) { slotDihapus.push(photo.slotId); continue; }
       const dest = path.join(dir, `media-${i}.${photo.kind === 'video' ? 'mp4' : 'jpg'}`);
       await downloadMedia(photo, dest);
       localPhotos.push({ slotId: photo.slotId, dest });
@@ -210,6 +217,24 @@ async function processJob(job) {
       if (loadErr) throw loadErr;
       const info = AM.getState();
       for (const p of localPhotos) await AM.applyMedia(p.slotId, p.dest);
+      // Hapus media slot (/amset n hapus): layer pemakai slot
+      // disembunyikan, efeknya (chromakey, shadow) ikut hilang dan
+      // struktur preset utuh. Layer tidak ketemu (media bersarang),
+      // cadangan ganti medianya PNG transparan 1x1.
+      for (const slotId of slotDihapus) {
+        const layerSlot = AM.getLayers().filter(l => l.mediaId === slotId);
+        if (layerSlot.length) {
+          for (const l of layerSlot) AM.setLayerVisibility(l.key, false);
+          console.log('slot dihapus, layer disembunyikan:', slotId, layerSlot.length);
+        } else {
+          const kosong = path.join(dir, 'transparan.png');
+          fs.writeFileSync(kosong, Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
+            'base64'));
+          await AM.applyMedia(slotId, kosong);
+          console.log('slot dihapus, media jadi transparan:', slotId);
+        }
+      }
       console.log(`slot terbaca: ${AM.getMediaSlots().map(sl => sl.type).join(',')}, foto diterapkan ${localPhotos.length}`);
       // Layar intro promosi kreator: grup embedScene di detik awal yang
       // namanya sendiri menyuruh menghapus, misalnya "100% AMAN, KALO UDH
