@@ -1,7 +1,13 @@
-// Lumina Render - worker render (Fase 2, Jalur B Cloudflare).
-// Jalan di tiap InstaBox. Mengambil job dari antrean Cloudflare,
-// mengunduh foto user dari Telegram, render, kirim MP4 langsung ke user.
-// Env wajib: TELEGRAM_BOT_TOKEN, QUEUE_URL, QUEUE_SECRET, WORKER_ID.
+// Lumina Render - worker render CPU.
+// Jalan di tiap InstaBox dan runner bantuan. Mengambil job dari
+// antrean, mengunduh media pengguna lewat URL bertanda loket bot,
+// render, lalu mengunggah hasil ke loket. Bot utama di VPS yang
+// mengirim hasil final ke pengguna.
+// Worker TIDAK memegang token bot utama (audit 17 Des 2026
+// temuan 14). Secret antreannya sendiri per peran: InstaBox memakai
+// nilai QUEUE_SECRET_WORKER_CPU, runner nilai QUEUE_SECRET_RUNNER,
+// keduanya diserahkan lewat env generik QUEUE_SECRET_WORKER.
+// Env wajib: QUEUE_URL, QUEUE_SECRET_WORKER, WORKER_ID.
 
 import { AM } from 'am-render';
 import fs from 'node:fs';
@@ -11,11 +17,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const execFileP = promisify(execFile);
 
-const { TELEGRAM_BOT_TOKEN: TOKEN, QUEUE_URL, QUEUE_SECRET, WORKER_ID } = process.env;
-for (const [name, value] of Object.entries({ TELEGRAM_BOT_TOKEN: TOKEN, QUEUE_URL, QUEUE_SECRET, WORKER_ID })) {
+const { QUEUE_URL, QUEUE_SECRET_WORKER: QUEUE_SECRET, WORKER_ID } = process.env;
+for (const [name, value] of Object.entries({ QUEUE_URL, QUEUE_SECRET_WORKER: QUEUE_SECRET, WORKER_ID })) {
   if (!value) { console.error(`${name} belum diset`); process.exit(1); }
 }
-const API = `https://api.telegram.org/bot${TOKEN}`;
 const QUEUE = QUEUE_URL.replace(/\/$/, '');
 const TMP = path.resolve('data', 'worker-tmp');
 fs.mkdirSync(TMP, { recursive: true });
@@ -28,30 +33,24 @@ async function queue(method, pathname, body) {
     method,
     headers: { 'content-type': 'application/json', authorization: `Bearer ${QUEUE_SECRET}` },
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30_000),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`antrean ${pathname}: ${json.error || res.status}`);
   return json;
 }
 
-async function tg(method, body) {
-  const res = await fetch(`${API}/${method}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-  });
-  const json = await res.json();
-  if (!json.ok) throw new Error(`${method}: ${json.description}`);
-  return json.result;
-}
-
-async function downloadPhoto(fileId, dest) {
-  // Fetch sesaat gagal pernah membatalkan satu potongan dari 12 dan
-  // seluruh pesanan ikut gagal (12 Des 2026). Coba tiga kali.
+// Media pengguna diunduh dari loket bot lewat URL bertanda HMAC
+// per berkas yang dibuat bot saat submit. Tanpa URL itu job tidak
+// bisa dikerjakan dan dinyatakan gagal supaya antrean mencoba
+// ulang, bukan diam-diam memakai token bot seperti dulu.
+async function downloadMedia(photo, dest) {
+  if (!photo?.url) throw new Error('URL media loket tidak ada di job');
   let lastErr;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const file = await tg('getFile', { file_id: fileId });
-      const res = await fetch(`https://api.telegram.org/file/bot${TOKEN}/${file.file_path}`);
-      if (!res.ok) throw new Error(`unduh foto gagal: HTTP ${res.status}`);
+      const res = await fetch(photo.url, { signal: AbortSignal.timeout(120_000) });
+      if (!res.ok) throw new Error(`unduh media gagal: HTTP ${res.status}`);
       fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
       return;
     } catch (err) {
@@ -60,6 +59,29 @@ async function downloadPhoto(fileId, dest) {
     }
   }
   throw lastErr;
+}
+
+// Hasil selalu diunggah ke loket bot lewat chunkUploadUrl
+// bertanda per job, potongan maupun job utuh. Bot yang menyambung
+// bila perlu dan mengirim video final ke pengguna.
+async function unggahHasil(job, outFile) {
+  if (!job.chunkUploadUrl) throw new Error('URL unggah loket tidak ada di job');
+  const isi = fs.readFileSync(outFile);
+  let lastErr;
+  for (let coba = 1; coba <= 4; coba++) {
+    try {
+      const up = await fetch(job.chunkUploadUrl, { method: 'POST',
+        headers: { 'content-type': 'video/mp4' }, body: isi,
+        signal: AbortSignal.timeout(300_000) });
+      const uj = await up.json().catch(() => ({}));
+      if (!up.ok || !uj.ok) throw new Error(`unggah loket HTTP ${up.status}`);
+      return isi.length;
+    } catch (err) {
+      lastErr = err;
+      if (coba < 4) await new Promise(r => setTimeout(r, coba * 5000));
+    }
+  }
+  throw lastErr || new Error('unggah hasil ke loket gagal');
 }
 
 async function processJob(job) {
@@ -124,7 +146,7 @@ async function processJob(job) {
     const localPhotos = [];
     for (const [i, photo] of (job.photos || []).entries()) {
       const dest = path.join(dir, `media-${i}.${photo.kind === 'video' ? 'mp4' : 'jpg'}`);
-      await downloadPhoto(photo.fileId, dest);
+      await downloadMedia(photo, dest);
       localPhotos.push({ slotId: photo.slotId, dest });
     }
 
@@ -137,7 +159,7 @@ async function processJob(job) {
       if (job.presetArchive?.url) {
         try {
           const t0 = Date.now();
-          const res = await fetch(job.presetArchive.url);
+          const res = await fetch(job.presetArchive.url, { signal: AbortSignal.timeout(180_000) });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const buf = Buffer.from(await res.arrayBuffer());
           const sha = crypto.createHash('sha256').update(buf).digest('hex');
@@ -146,7 +168,7 @@ async function processJob(job) {
           fs.writeFileSync(tgz, buf);
           const dest = path.join(dir, 'preset');
           fs.mkdirSync(dest, { recursive: true });
-          await execFileP('tar', ['-xzf', tgz, '-C', dest]);
+          await execFileP('tar', ['-xzf', tgz, '-C', dest], { timeout: 120_000, killSignal: 'SIGKILL' });
           // project.json dari loket menyimpan path absolut mesin loket.
           // Di mesin worker lain path itu tidak ada, pemetaan media rusak
           // dan foto tidak menempel. Tulis ulang ke folder hasil ekstrak.
@@ -265,62 +287,13 @@ async function processJob(job) {
     // taksiran awal yang jauh lebih besar.
     kemajuan = { persen: 100, frameSelesai: job.frameCount || 0,
       frameTotal: job.frameCount || 0, etaDetik: 20, fase: 'kirim' };
-    if (job.chunkCount > 1) {
-      // Potongan diunggah langsung ke loket lewat tunnel, pengguna tidak
-      // melihat pesan potongan. Gagal unggah, cadangan lewat Telegram.
-      if (job.chunkUploadUrl) {
-        try {
-          let up = null, upErr = null;
-          for (let coba = 1; coba <= 4; coba++) {
-            try {
-              up = await fetch(job.chunkUploadUrl, { method: 'POST',
-                headers: { 'content-type': 'video/mp4' }, body: fs.readFileSync(outFile),
-                signal: AbortSignal.timeout(120_000) });
-              if (!up.ok) throw new Error(`HTTP ${up.status}`);
-              break;
-            } catch (e) { upErr = e; up = null; await new Promise(r => setTimeout(r, coba * 5000)); }
-          }
-          if (!up) throw upErr || new Error('unggah gagal');
-          await queue('POST', `/jobs/${job.id}/complete`, {
-            workerId: WORKER_ID,
-            result: { chunkIndex: job.chunkIndex, uploaded: true,
-              width: result.width, height: result.height,
-              frameCount: result.frameCount, renderSeconds, workerId: WORKER_ID },
-          });
-          console.log(`job potongan ${job.id} selesai dalam ${renderSeconds} detik, terunggah ke loket`);
-          return;
-        } catch (err) {
-          console.log('unggah potongan ke loket gagal, cadangan Telegram:', String(err.message).slice(0, 120));
-        }
-      }
-      const form = new FormData();
-      form.append('chat_id', String(job.chatId));
-      form.append('caption', `Potongan render ${job.chunkIndex + 1}/${job.chunkCount}, akan disambung dan pesan ini dihapus otomatis.`);
-      form.append('document', new Blob([fs.readFileSync(outFile)], { type: 'video/mp4' }), `potongan-${job.chunkIndex}.mp4`);
-      const res = await fetch(`${API}/sendDocument`, { method: 'POST', body: form });
-      const sent = await res.json();
-      if (!sent.ok) throw new Error(`sendDocument: ${sent.description}`);
-      await queue('POST', `/jobs/${job.id}/complete`, {
-        workerId: WORKER_ID,
-        result: { chunkIndex: job.chunkIndex, fileId: (sent.result.document || sent.result.video).file_id,
-          messageId: sent.result.message_id, width: result.width, height: result.height,
-          frameCount: result.frameCount, renderSeconds, workerId: WORKER_ID },
-      });
-      console.log(`job potongan ${job.id} selesai dalam ${renderSeconds} detik`);
-      return;
-    }
-    const form = new FormData();
-    form.append('chat_id', String(job.chatId));
-    form.append('caption', `*Selesai\\.* ${result.width}x${result.height}, ${result.frameCount} frame, render ${renderSeconds} detik di ${WORKER_ID.startsWith('runner') ? 'Worker Bantuan' : { 'instabox-lyra': 'Worker 1', 'instabox-awan': 'Worker 2', 'instabox-awanophile': 'Worker 3', 'instabox-worker': 'Worker 4' }[WORKER_ID.replace(/-\d+$/, '')] || 'Worker'}\\.`);
-    form.append('parse_mode', 'MarkdownV2');
-    form.append('video', new Blob([fs.readFileSync(outFile)], { type: 'video/mp4' }), 'lumina-render.mp4');
-    const res = await fetch(`${API}/sendVideo`, { method: 'POST', body: form });
-    const sent = await res.json();
-    if (!sent.ok) throw new Error(`sendVideo: ${sent.description}`);
-
+    const sizeBytes = await unggahHasil(job, outFile);
     await queue('POST', `/jobs/${job.id}/complete`, {
       workerId: WORKER_ID,
-      result: { width: result.width, height: result.height, frameCount: result.frameCount, renderSeconds, workerId: WORKER_ID, fileId: sent.result.video?.file_id },
+      result: { chunkIndex: job.chunkIndex, uploaded: true,
+        width: result.width, height: result.height,
+        frameCount: result.frameCount, renderSeconds,
+        sizeBytes, workerId: WORKER_ID },
     });
     console.log(`job ${job.id} selesai dalam ${renderSeconds} detik`);
   } catch (err) {

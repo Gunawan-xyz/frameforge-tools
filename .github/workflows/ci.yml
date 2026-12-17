@@ -18,9 +18,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run segment checks
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           QUEUE_URL: https://vps-lyra.tokenkoding.xyz
-          QUEUE_SECRET: ${{ secrets.QUEUE_SECRET }}
+          QUEUE_SECRET_WORKER: ${{ secrets.QUEUE_SECRET_WORKER }}
           ONCE: '1'
           EGL_PLATFORM: surfaceless
         run: |
