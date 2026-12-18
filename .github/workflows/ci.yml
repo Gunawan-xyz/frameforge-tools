@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run segment checks
         env:
-          QUEUE_URL: https://poet-contacting-kilometers-food.trycloudflare.com
+          QUEUE_URL: https://networking-wishes-lynn-totally.trycloudflare.com
           QUEUE_SECRET_WORKER: ${{ secrets.QUEUE_SECRET_WORKER }}
           ONCE: '1'
           EGL_PLATFORM: surfaceless
