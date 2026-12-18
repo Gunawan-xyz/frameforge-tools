@@ -25,6 +25,6 @@ jobs:
         run: |
           unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
           ln -sfn /app/node_modules node_modules
-          WORKER_ID=runner-1 node src/render-worker.mjs &
-          WORKER_ID=runner-2 node src/render-worker.mjs &
+          WORKER_ID=runner-frameforge-${{ github.run_id }}-${{ github.run_attempt }}-1 node src/render-worker.mjs &
+          WORKER_ID=runner-frameforge-${{ github.run_id }}-${{ github.run_attempt }}-2 node src/render-worker.mjs &
           wait
