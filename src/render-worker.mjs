@@ -24,6 +24,27 @@ for (const [name, value] of Object.entries({ QUEUE_URL, QUEUE_SECRET_WORKER: QUE
 const QUEUE = QUEUE_URL.replace(/\/$/, '');
 const TMP = path.resolve('data', 'worker-tmp');
 fs.mkdirSync(TMP, { recursive: true });
+// Registry font am-render mengingat path berkas yang pernah dimuat
+// selama proses worker hidup. Font dari folder sementara job tidak
+// boleh didaftarkan langsung: folder itu dihapus sesudah job selesai,
+// lalu job berikutnya gagal ENOENT menunjuk font job lama walaupun
+// presetnya tidak memakai font tersebut (Member 182 dan 199,
+// 18 Des 2026). Salin font ke cache persisten berbasis hash isi dan
+// daftarkan path cache itu.
+const FONT_CACHE = path.resolve('data', 'font-cache');
+fs.mkdirSync(FONT_CACHE, { recursive: true });
+function salinFontPersisten(sumber) {
+  const isi = fs.readFileSync(sumber);
+  const hash = crypto.createHash('sha256').update(isi).digest('hex');
+  const ext = path.extname(sumber).toLowerCase() || '.ttf';
+  const tujuan = path.join(FONT_CACHE, `${hash}${ext}`);
+  if (!fs.existsSync(tujuan) || fs.statSync(tujuan).size !== isi.length) {
+    const sementara = `${tujuan}.${process.pid}.tmp`;
+    fs.writeFileSync(sementara, isi);
+    fs.renameSync(sementara, tujuan);
+  }
+  return tujuan;
+}
 
 const TIMEOUT_MS = { '360': 15 * 60_000, '480': 15 * 60_000, '720': 40 * 60_000, '1080': 90 * 60_000, '720-60': 80 * 60_000, '1080-60': 180 * 60_000, '720-120': 240 * 60_000, '1080-120': 360 * 60_000, 'orig': 90 * 60_000 };
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -240,7 +261,8 @@ async function processJob(job) {
           const cocok = berkasFont.find(b => b === namaBerkas)
             || berkasFont.find(b => b.toLowerCase() === namaBerkas.toLowerCase());
           if (cocok) {
-            await AM.loadFont(f.name, path.join(folderFont, cocok));
+            const fontPersisten = salinFontPersisten(path.join(folderFont, cocok));
+            await AM.loadFont(f.name, fontPersisten);
             console.log('font preset dimuat:', f.name);
           } else {
             console.log('font preset tidak ada di arsip:', f.name);
@@ -360,6 +382,14 @@ async function processJob(job) {
     await queue('POST', `/jobs/${job.id}/fail`, { workerId: WORKER_ID, error: err.message }).catch(() => {});
     if (err.message === 'TIMEOUT_RENDER') {
       console.error('render timeout, worker keluar untuk di-restart systemd');
+      process.exit(1);
+    }
+    if (/ENOENT.*worker-tmp.*preset[/\\]fonts/i.test(err.message)) {
+      // Pertahanan terakhir bila registry font proses lama masih
+      // menunjuk folder sementara job sebelumnya. Laporkan job ini
+      // gagal dulu, lalu keluar supaya systemd me-restart bersih dan
+      // jalur yang sama tidak menggagalkan member berikutnya.
+      console.error('registry font worker keracunan path sementara, worker keluar untuk di-restart bersih');
       process.exit(1);
     }
     if (/GLES error|GL_INVALID|1281 !== 0/i.test(err.message)) {
