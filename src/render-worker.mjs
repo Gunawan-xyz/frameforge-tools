@@ -66,18 +66,21 @@ async function downloadMedia(photo, dest) {
 // bila perlu dan mengirim video final ke pengguna.
 async function unggahHasil(job, outFile) {
   if (!job.chunkUploadUrl) throw new Error('URL unggah loket tidak ada di job');
-  const isi = fs.readFileSync(outFile);
+  const ukuran = fs.statSync(outFile).size;
+  if (ukuran > 1024 * 1048576) throw new Error('hasil terlalu besar buat loket 413');
   let lastErr;
   for (let coba = 1; coba <= 4; coba++) {
     try {
       const up = await fetch(job.chunkUploadUrl, { method: 'POST',
-        headers: { 'content-type': 'video/mp4' }, body: isi,
-        signal: AbortSignal.timeout(300_000) });
+        headers: { 'content-type': 'video/mp4', 'content-length': String(ukuran) },
+        body: fs.createReadStream(outFile), duplex: 'half',
+        signal: AbortSignal.timeout(600_000) });
       const uj = await up.json().catch(() => ({}));
       if (!up.ok || !uj.ok) throw new Error(`unggah loket HTTP ${up.status}`);
-      return isi.length;
+      return ukuran;
     } catch (err) {
       lastErr = err;
+      if (/HTTP 413|terlalu besar/.test(err.message)) break;
       if (coba < 4) await new Promise(r => setTimeout(r, coba * 5000));
     }
   }
@@ -206,6 +209,9 @@ async function processJob(job) {
         } catch (err) {
           console.log('cache loket gagal, muat dari link:', String(err.message).slice(0, 120));
         }
+      }
+      if (!loadedLocal && /^xml:[a-f0-9]{64}$/.test(String(job.presetUrl || ''))) {
+        throw new Error('arsip preset XML gagal dimuat, tidak ada link cadangan');
       }
       let loadErr;
       for (let attempt = 0; !loadedLocal && attempt < 3; attempt++) {
