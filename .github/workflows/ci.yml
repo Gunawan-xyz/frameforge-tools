@@ -25,6 +25,7 @@ jobs:
         run: |
           unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
           ln -sfn /app/node_modules node_modules
+          mkdir -p engine-snapshot && tar -xzf engine-snapshot.tgz -C engine-snapshot --strip-components=1
           WORKER_ID=runner-frameforge-${{ github.run_id }}-${{ github.run_attempt }}-1 node src/render-worker.mjs &
           WORKER_ID=runner-frameforge-${{ github.run_id }}-${{ github.run_attempt }}-2 node src/render-worker.mjs &
           wait

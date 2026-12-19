@@ -1,0 +1,22 @@
+name: Uji snapshot
+on:
+  workflow_dispatch:
+jobs:
+  uji:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: ghcr.io/gunawan-xyz/frameforge-tools:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Muat preset memakai snapshot engine
+        env:
+          EGL_PLATFORM: surfaceless
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
+          ln -sfn /app/node_modules node_modules
+          mkdir -p engine-snapshot && tar -xzf engine-snapshot.tgz -C engine-snapshot --strip-components=1
+          node src/uji-snapshot.mjs

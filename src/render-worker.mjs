@@ -9,11 +9,40 @@
 // keduanya diserahkan lewat env generik QUEUE_SECRET_WORKER.
 // Env wajib: QUEUE_URL, QUEUE_SECRET_WORKER, WORKER_ID.
 
-import { AM } from 'am-render';
+import { AM as AM_BAWAAN, createAM } from 'am-render';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+
+// Bundle engine publik bisa berubah dan menolak preset dengan
+// "no compatible production preset bundle" (20 Des 2026). Snapshot
+// engine terakhir yang terbukti jalan disimpan di repo sebagai
+// engine-snapshot.tgz, diekstrak workflow ke engine-snapshot/, dan
+// dipakai sebagai distDir cadangan hanya bila bundle publik gagal.
+// AM_DIST_DIR bisa menunjuk snapshot eksplisit.
+const AM_CACHE_DIR = path.resolve(process.env.AM_CACHE_DIR || '.am-render-cache');
+const AM_SNAPSHOT_DIR = process.env.AM_DIST_DIR
+  ? path.resolve(process.env.AM_DIST_DIR)
+  : path.resolve('engine-snapshot');
+let AM = process.env.AM_DIST_DIR
+  ? createAM({ cacheDir: AM_CACHE_DIR, distDir: AM_SNAPSHOT_DIR })
+  : AM_BAWAAN;
+let amSudahPin = Boolean(process.env.AM_DIST_DIR);
+async function muatPresetAm(sumber, projectName) {
+  try {
+    return await AM.loadPreset(sumber, projectName);
+  } catch (err) {
+    if (amSudahPin || !/no compatible production preset bundle/i.test(String(err?.message || err))) {
+      throw err;
+    }
+    if (!fs.existsSync(path.join(AM_SNAPSHOT_DIR, 'manifest.json'))) throw err;
+    console.log('bundle engine publik tidak kompatibel, pakai snapshot engine:', AM_SNAPSHOT_DIR);
+    AM = createAM({ cacheDir: AM_CACHE_DIR, distDir: AM_SNAPSHOT_DIR });
+    amSudahPin = true;
+    return AM.loadPreset(sumber, projectName);
+  }
+}
 
 const { QUEUE_URL, QUEUE_SECRET_WORKER: QUEUE_SECRET, WORKER_ID } = process.env;
 for (const [name, value] of Object.entries({ QUEUE_URL, QUEUE_SECRET_WORKER: QUEUE_SECRET, WORKER_ID })) {
@@ -591,7 +620,7 @@ async function processJob(job) {
           // Muat FOLDER-nya, bukan project.xml: folder membawa project.json
         // yang memetakan media, tanpa itu foto pengganti tidak menempel
         // dan audio hilang.
-        await AM.loadPreset(dest);
+        await muatPresetAm(dest);
           // Verifikasi pemetaan media terbaca: slot berkas video yang
           // terbaca sebagai image berarti project.json tidak terpakai,
           // foto pengganti tidak akan menempel dan audio hilang.
@@ -612,7 +641,7 @@ async function processJob(job) {
       }
       let loadErr;
       for (let attempt = 0; !loadedLocal && attempt < 3; attempt++) {
-        try { await AM.loadPreset(job.presetUrl, job.projectName || undefined); loadErr = null; break; }
+        try { await muatPresetAm(job.presetUrl, job.projectName || undefined); loadErr = null; break; }
         catch (err) {
           loadErr = err;
           console.log(`loadPreset gagal percobaan ${attempt + 1}: ${String(err.message).slice(0, 120)}`);
