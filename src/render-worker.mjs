@@ -513,6 +513,52 @@ async function unggahHasil(job, outFile) {
   throw lastErr || new Error('unggah hasil ke loket gagal');
 }
 
+// Ganti font teks jalur Free (20 Des 2026): am-render tidak punya
+// API ganti font layer, jadi atribut font di project.xml folder
+// arsip dibedah sebelum preset dimuat, pola sama worker GPU.
+// Pencocokan layer isi asli dulu, cadangan urutan akhiran kunci.
+// Font tidak sah atau layer tidak ketemu melempar error, job
+// gagal terang, bukan sukses dengan font bawaan diam-diam.
+function terapkanFontXml(folderPreset, texts) {
+  const berfont = (texts || []).filter(t => t.font);
+  if (!berfont.length) return;
+  const xmlPath = path.join(folderPreset, 'project.xml');
+  let xml = fs.readFileSync(xmlPath, 'utf8');
+  const elemen = [...xml.matchAll(/<text\b[^>]*>[\s\S]*?<\/text>/g)];
+  const unesc = (x) => String(x).replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  const isiDari = (el) => {
+    const c = el.match(/<content\b[^>]*>([\s\S]*?)<\/content>/);
+    return c ? unesc(c[1]) : null;
+  };
+  const terpakai = new Set();
+  for (const t of berfont) {
+    if (!/^googlefonts\?name=[^"&]+&weight=\d+(&italic=1)?$/.test(String(t.font))) {
+      throw new Error(`font pilihan tidak sah buat teks ${t.key}`);
+    }
+    let indeks = -1;
+    if (t.original != null) {
+      indeks = elemen.findIndex((el, i) => !terpakai.has(i) && isiDari(el[0]) === String(t.original));
+    }
+    if (indeks === -1) {
+      const urut = Number(String(t.key).split('/').pop());
+      if (Number.isInteger(urut) && urut >= 1 && elemen[urut - 1] && !terpakai.has(urut - 1)) {
+        indeks = urut - 1;
+      }
+    }
+    if (indeks === -1) throw new Error(`layer teks ${t.key} tidak ketemu buat ganti font`);
+    terpakai.add(indeks);
+    const lama = elemen[indeks][0];
+    const attrFont = `font="${String(t.font).replace(/&/g, '&amp;')}"`;
+    const baru = /\bfont="[^"]*"/.test(lama)
+      ? lama.replace(/\bfont="[^"]*"/, attrFont)
+      : lama.replace(/^(<text\b)/, `$1 ${attrFont}`);
+    xml = xml.replace(lama, baru);
+    console.log('font teks diganti:', t.key, t.font);
+  }
+  fs.writeFileSync(xmlPath, xml);
+}
+
 async function processJob(job) {
   const dir = path.join(TMP, job.id);
   fs.mkdirSync(dir, { recursive: true });
@@ -617,6 +663,7 @@ async function processJob(job) {
               fs.writeFileSync(metaPath, JSON.stringify(meta));
             }
           } catch {}
+          terapkanFontXml(dest, job.texts);
           // Muat FOLDER-nya, bukan project.xml: folder membawa project.json
         // yang memetakan media, tanpa itu foto pengganti tidak menempel
         // dan audio hilang.
@@ -635,6 +682,9 @@ async function processJob(job) {
           console.log('cache loket gagal, muat dari link:', String(err.message).slice(0, 120));
           catatDegradasi(degradasi, { jenis: 'arsip-preset-gagal', pesan: err.message });
         }
+      }
+      if (!loadedLocal && (job.texts || []).some(t => t.font)) {
+        throw new Error('arsip preset gagal dimuat, ganti font tidak bisa diterapkan dari link');
       }
       if (!loadedLocal && /^xml:[a-f0-9]{64}$/.test(String(job.presetUrl || ''))) {
         throw new Error('arsip preset XML gagal dimuat, tidak ada link cadangan');
