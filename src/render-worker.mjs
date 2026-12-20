@@ -533,7 +533,7 @@ function terapkanFontXml(folderPreset, texts) {
   };
   const terpakai = new Set();
   for (const t of berfont) {
-    if (!/^googlefonts\?name=[^"&]+&weight=\d+(&italic=1)?$/.test(String(t.font))) {
+    if (!(/^googlefonts\?name=[^"&]+&weight=\d+(&italic=1)?$/.test(String(t.font)) || /^imported\?name=lumina-custom-[a-f0-9]{32}\.(ttf|otf)$/.test(String(t.font)))) {
       throw new Error(`font pilihan tidak sah buat teks ${t.key}`);
     }
     let indeks = -1;
