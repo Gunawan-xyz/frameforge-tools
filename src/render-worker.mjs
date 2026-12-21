@@ -674,7 +674,13 @@ async function processJob(job) {
           // Kejadian nyata 12 Des 2026: potongan kedua balik ke foto
           // bawaan tanpa suara. Kalau begitu, buang cache, muat link.
           const badSlots = AM.getMediaSlots().filter(sl => /\.mp4$/i.test(sl.id) && sl.type === 'image');
-          if (badSlots.length) throw new Error(`pemetaan media cache rusak (${badSlots.length} slot video terbaca image)`);
+          // Preset XML memang tanpa media bawaan (Member 198, 21 Des
+          // 2026): slot overlay video kosong terbaca image karena
+          // project.json files kosong, bukan pemetaan cache rusak.
+          // Renderer memakai media contoh buat slot itu dan audio
+          // kosong jatuh ke render sunyi, jadi jangan digagalkan.
+          const presetXml = /^xml:[a-f0-9]{64}$/.test(String(job.presetUrl || ''));
+          if (!presetXml && badSlots.length) throw new Error(`pemetaan media cache rusak (${badSlots.length} slot video terbaca image)`);
           folderFont = path.join(dest, 'fonts');
           loadedLocal = true;
           console.log(`preset dari cache loket ${(unduhanArsip.sizeBytes/1048576).toFixed(1)} MB, unduh+muat ${((Date.now()-t0)/1000).toFixed(1)} detik`);
