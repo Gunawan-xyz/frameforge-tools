@@ -484,6 +484,65 @@ async function downloadMedia(photo, dest) {
 // Hasil selalu diunggah ke loket bot lewat chunkUploadUrl
 // bertanda per job, potongan maupun job utuh. Bot yang menyambung
 // bila perlu dan mengirim video final ke pengguna.
+// Potongan 8 MB (24 Des 2026): unggah hasil 4K gagal dua kali di
+// potongan ke-7 ukuran 32 MB kena 502 tunnel Cloudflare, retry
+// 4 kali jeda pendek habis sebelum tunnel pulih dan render ulang
+// dari nol. Potongan kecil membuat tiap retry murah, percobaan
+// 8 kali jeda bertahap sampai 2 menit menutup gangguan tunnel
+// beberapa menit tanpa membuang render yang sudah selesai.
+const POTONGAN_UPLOAD = 8 * 1048576;
+const AMBANG_CHUNK_UPLOAD = 50 * 1048576;
+async function sha256Rentang(berkas, mulai, akhir) {
+  const hash = crypto.createHash('sha256');
+  for await (const d of fs.createReadStream(berkas, { start: mulai, end: akhir })) hash.update(d);
+  return hash.digest('hex');
+}
+async function bacaResponsUpload(up) {
+  const teks = await up.text().catch(() => '');
+  let uj = {}; try { uj = JSON.parse(teks); } catch {}
+  const pesan = uj.error || teks.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+  return { uj, pesan };
+}
+async function unggahHasilPotongan(job, outFile, ukuran, sha256) {
+  const u = new URL(job.chunkUploadUrl);
+  const exp = u.searchParams.get('exp') || '';
+  const token = u.searchParams.get('token') || '';
+  const jumlah = Math.ceil(ukuran / POTONGAN_UPLOAD);
+  for (let i = 0; i < jumlah; i++) {
+    const mulai = i * POTONGAN_UPLOAD;
+    const akhir = Math.min(ukuran, mulai + POTONGAN_UPLOAD) - 1;
+    const shaPotongan = await sha256Rentang(outFile, mulai, akhir);
+    let lastErr;
+    for (let coba = 1; coba <= 8; coba++) {
+      try {
+        const up = await fetch(`${QUEUE}/jobs/${job.id}/upload-potongan/${i}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${QUEUE_SECRET}`,
+            'content-type': 'video/mp4', 'content-length': String(akhir - mulai + 1),
+            'x-lumina-sha256': sha256, 'x-lumina-size': String(ukuran),
+            'x-lumina-worker-id': String(WORKER_ID).replace(/[^\x21-\x7e]/g, '-'),
+            'x-lumina-chunk-count': String(jumlah),
+            'x-lumina-chunk-size': String(POTONGAN_UPLOAD),
+            'x-lumina-chunk-sha256': shaPotongan,
+            'x-lumina-loket-exp': exp, 'x-lumina-loket-token': token },
+          body: fs.createReadStream(outFile, { start: mulai, end: akhir }),
+          duplex: 'half', signal: AbortSignal.timeout(600_000) });
+        const { uj, pesan } = await bacaResponsUpload(up);
+        if (!up.ok || !uj.ok) throw new Error(`unggah potongan ${i} HTTP ${up.status}${pesan ? ' ' + pesan : ''}`);
+        if (i === jumlah - 1 && !uj.lengkap) throw new Error('potongan terakhir belum lengkap di antrean');
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (/HTTP 4\d\d/.test(err.message) && !/HTTP 408|HTTP 409|HTTP 429/.test(err.message)) break;
+        if (coba < 8) await new Promise(r => setTimeout(r, Math.min(120_000, 5000 * 2 ** (coba - 1)) + Math.random() * 3000));
+      }
+    }
+    if (lastErr) throw lastErr;
+  }
+  return { sizeBytes: ukuran, sha256, uploaded: true };
+}
+
 async function unggahHasil(job, outFile) {
   if (!job.chunkUploadUrl) throw new Error('URL unggah loket tidak ada di job');
   const ukuran = fs.statSync(outFile).size;
@@ -491,11 +550,12 @@ async function unggahHasil(job, outFile) {
   // Header integritas buat loket yang sudah mendukung verifikasi;
   // loket lama mengabaikan header ekstra ini, jadi tetap kompatibel.
   const sha256 = await sha256Berkas(outFile);
+  if (ukuran > AMBANG_CHUNK_UPLOAD) return unggahHasilPotongan(job, outFile, ukuran, sha256);
   const headers = { 'content-type': 'video/mp4', 'content-length': String(ukuran),
     'x-lumina-sha256': sha256, 'x-lumina-size': String(ukuran),
     'x-lumina-worker-id': String(WORKER_ID).replace(/[^\x21-\x7e]/g, '-') };
   let lastErr;
-  for (let coba = 1; coba <= 4; coba++) {
+  for (let coba = 1; coba <= 8; coba++) {
     try {
       const up = await fetch(job.chunkUploadUrl, { method: 'POST',
         headers,
@@ -507,10 +567,11 @@ async function unggahHasil(job, outFile) {
     } catch (err) {
       lastErr = err;
       if (/HTTP 413|terlalu besar/.test(err.message)) break;
-      if (coba < 4) await new Promise(r => setTimeout(r, coba * 5000));
+      if (coba < 8) await new Promise(r => setTimeout(r, Math.min(120_000, 5000 * 2 ** (coba - 1)) + Math.random() * 3000));
     }
   }
-  throw lastErr || new Error('unggah hasil ke loket gagal');
+  console.log('unggah direct gagal, fallback chunk antrean:', lastErr?.message);
+  return unggahHasilPotongan(job, outFile, ukuran, sha256);
 }
 
 // Ganti font teks jalur Free (20 Des 2026): am-render tidak punya
