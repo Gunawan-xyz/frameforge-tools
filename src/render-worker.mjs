@@ -734,7 +734,12 @@ async function processJob(job) {
           // foto pengganti tidak akan menempel dan audio hilang.
           // Kejadian nyata 12 Des 2026: potongan kedua balik ke foto
           // bawaan tanpa suara. Kalau begitu, buang cache, muat link.
-          const badSlots = AM.getMediaSlots().filter(sl => /\.mp4$/i.test(sl.id) && sl.type === 'image');
+          // Slot video bawaan yang diisi foto member memang terbaca
+          // image, itu bukan pemetaan rusak (Member 388, 25 Des 2026:
+          // slot snaptik .mp4 diisi foto, arsip ditolak dua kali).
+          const slotDiisiMember = new Set((job.photos || []).map(p => p.slotId));
+          const badSlots = AM.getMediaSlots().filter(sl => /\.mp4$/i.test(sl.id)
+            && sl.type === 'image' && !slotDiisiMember.has(sl.id));
           // Preset XML memang tanpa media bawaan (Member 198, 21 Des
           // 2026): slot overlay video kosong terbaca image karena
           // project.json files kosong, bukan pemetaan cache rusak.
